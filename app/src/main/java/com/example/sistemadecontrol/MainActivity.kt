@@ -3,6 +3,7 @@ package com.example.sistemadecontrol
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.text.InputType
 import android.view.View
 import android.widget.Button
@@ -13,6 +14,11 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,6 +27,8 @@ class MainActivity : AppCompatActivity() {
     private var isUnlocked = false
     private var esAdmin = false
     private lateinit var db: FirebaseFirestore
+    private var autoLockTimer: CountDownTimer? = null
+    private val arduinoIp = "192.168.0.25"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,12 +67,16 @@ class MainActivity : AppCompatActivity() {
         // Boton Puerta
         etPuerta.setOnClickListener {
             if (isUnlocked) {
+                autoLockTimer?.cancel()
                 isUnlocked = false
                 etPanelStatus.text = "ESTADO: CERRADO"
                 etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
                 etPanelSmartLock.text = "Desbloquear Puerta"
                 etPuerta.text = "Desbloquear"
                 Toast.makeText(this, "Puerta Bloqueada", Toast.LENGTH_SHORT).show()
+
+                // Enviar comando de bloqueo a Arduino
+                enviarComandoArduino("mode/lock")
             } else {
                 val builder = AlertDialog.Builder(this)
                 builder.setTitle("Desbloquear Puerta")
@@ -92,11 +104,17 @@ class MainActivity : AppCompatActivity() {
                                 val fechaHoraActual = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
                                 isUnlocked = true
-                                etPanelStatus.text = "ESTADO: ABIERTO"
+                                etPanelStatus.text = "ESTADO: ABIERTO (10s)"
                                 etPanelStatus.setTextColor(resources.getColor(R.color.green, theme))
                                 etPanelSmartLock.text = "Bloquear Puerta"
                                 etPuerta.text = "Bloquear"
                                 Toast.makeText(this, "Puerta Desbloqueada - Bienvenid@ $nombre", Toast.LENGTH_SHORT).show()
+
+                                // Enviar comando de desbloqueo a Arduino
+                                enviarComandoArduino("mode/unlock")
+
+                                // Iniciar temporizador de 10 segundos para bloqueo automático
+                                iniciarTemporizadorBloqueo(etPanelStatus, etPanelSmartLock, etPuerta)
 
                                 // Registrar ingreso en la colección "historial" de Firebase
                                 val registroHistorial = hashMapOf(
@@ -116,11 +134,17 @@ class MainActivity : AppCompatActivity() {
                                     val fechaHoraActual = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
                                     isUnlocked = true
-                                    etPanelStatus.text = "ESTADO: ABIERTO"
+                                    etPanelStatus.text = "ESTADO: ABIERTO (10s)"
                                     etPanelStatus.setTextColor(resources.getColor(R.color.green, theme))
                                     etPanelSmartLock.text = "Bloquear Puerta"
                                     etPuerta.text = "Bloquear"
                                     Toast.makeText(this, "Puerta Desbloqueada - Bienvenid@ ${registeredCard.nombre}", Toast.LENGTH_SHORT).show()
+
+                                    // Enviar comando de desbloqueo a Arduino
+                                    enviarComandoArduino("mode/unlock")
+
+                                    // Iniciar temporizador de 10 segundos para bloqueo automático
+                                    iniciarTemporizadorBloqueo(etPanelStatus, etPanelSmartLock, etPuerta)
 
                                     // Registrar ingreso en la colección "historial" de Firebase
                                     val registroHistorial = hashMapOf(
@@ -186,5 +210,53 @@ class MainActivity : AppCompatActivity() {
             etLogout.visibility = View.GONE
             esAdmin = false
         }
+    }
+
+    private fun iniciarTemporizadorBloqueo(etPanelStatus: TextView, etPanelSmartLock: TextView, etPuerta: Button) {
+        autoLockTimer?.cancel()
+
+        autoLockTimer = object : CountDownTimer(10000, 1000) {
+            override fun onTick(millisUntilFinished: Long) {
+                val segundosRestantes = (millisUntilFinished / 1000) + 1
+                if (isUnlocked) {
+                    etPanelStatus.text = "ESTADO: ABIERTO (${segundosRestantes}s)"
+                }
+            }
+
+            override fun onFinish() {
+                if (isUnlocked) {
+                    isUnlocked = false
+                    etPanelStatus.text = "ESTADO: CERRADO"
+                    etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
+                    etPanelSmartLock.text = "Desbloquear Puerta"
+                    etPuerta.text = "Desbloquear"
+                    Toast.makeText(this@MainActivity, "PUERTA BLOQUEADA", Toast.LENGTH_SHORT).show()
+
+                    // Enviar comando de bloqueo automático a Arduino
+                    enviarComandoArduino("mode/lock")
+                }
+            }
+        }.start()
+    }
+
+    private fun enviarComandoArduino(endpoint: String) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val url = URL("http://$arduinoIp/$endpoint")
+                val connection = url.openConnection() as HttpURLConnection
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 3000
+                connection.readTimeout = 3000
+                connection.responseCode
+                connection.disconnect()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        autoLockTimer?.cancel()
     }
 }
