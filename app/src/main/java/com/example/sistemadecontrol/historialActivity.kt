@@ -7,8 +7,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
-import com.google.firebase.firestore.Source
 
 class historialActivity : AppCompatActivity() {
     private var esAdmin = false
@@ -28,25 +28,39 @@ class historialActivity : AppCompatActivity() {
 
         etHistorial.text = "Consultando Firebase..."
 
-        // Solicitar a Firestore los registros de la colección "historial"
-        db.collection("historial").get(Source.SERVER)
+        // Solicitar a Firestore los registros de la colección "historial" ordenados por timestamp descendente
+        db.collection("historial")
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .get()
             .addOnSuccessListener { documentos ->
                 if (!documentos.isEmpty) {
                     mostrarRegistros(documentos, etHistorial)
                 } else {
-                    // Fallback a colección "trabajadores" si aún no hay ingresos registrados
-                    db.collection("trabajadores").get(Source.SERVER)
+                    // Fallback a consulta sin ordenamiento o a colección "trabajadores" si aún no hay ingresos registrados
+                    db.collection("trabajadores").get()
                         .addOnSuccessListener { docsTrabajadores ->
                             mostrarRegistros(docsTrabajadores, etHistorial)
                         }
-                        .addOnFailureListener {
+                        .addOnFailureListener { error ->
                             etHistorial.text = "No existen registros de ingreso en Firebase"
+                            Toast.makeText(this, "Error de comunicación con Firestore: ${error.message}", Toast.LENGTH_SHORT).show()
                         }
                 }
             }
-            .addOnFailureListener { error ->
-                etHistorial.text = "Error al recuperar datos: ${error.message}"
-                Toast.makeText(this, "Error: ${error.message}", Toast.LENGTH_LONG).show()
+            .addOnFailureListener { _ ->
+                // Fallback secundario si no existe el campo 'timestamp' en algunos documentos antiguos
+                db.collection("historial").get()
+                    .addOnSuccessListener { documentos ->
+                        if (!documentos.isEmpty) {
+                            mostrarRegistros(documentos, etHistorial)
+                        } else {
+                            etHistorial.text = "No existen registros en Firebase"
+                        }
+                    }
+                    .addOnFailureListener { err ->
+                        etHistorial.text = "Error al recuperar datos de Firestore: ${err.message}"
+                        Toast.makeText(this, "Error de comunicación con Firestore: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
             }
 
         etVolver.setOnClickListener {

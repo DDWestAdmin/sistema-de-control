@@ -11,12 +11,12 @@ import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Source
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -29,12 +29,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var db: FirebaseFirestore
     private var autoLockTimer: CountDownTimer? = null
     private val arduinoIp = "192.168.0.25"
+    private val apiKey = "SmartLockSecretKey123"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        // Inicializar el cliente Firebase Firestore
+        // Inicializar cliente Firebase Firestore con caché offline nativa
         db = FirebaseFirestore.getInstance()
 
         val etPanelSmartLock = findViewById<TextView>(R.id.etpanelsmartlock)
@@ -67,16 +68,20 @@ class MainActivity : AppCompatActivity() {
         // Boton Puerta
         etPuerta.setOnClickListener {
             if (isUnlocked) {
-                autoLockTimer?.cancel()
-                isUnlocked = false
-                etPanelStatus.text = "ESTADO: CERRADO"
-                etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
-                etPanelSmartLock.text = "Desbloquear Puerta"
-                etPuerta.text = "Desbloquear"
-                Toast.makeText(this, "Puerta Bloqueada", Toast.LENGTH_SHORT).show()
-
-                // Enviar comando de bloqueo a Arduino
-                enviarComandoArduino("mode/lock")
+                // Enviar comando de bloqueo a Arduino con validación de respuesta (HTTP 200)
+                enviarComandoArduino("mode/lock") { exito ->
+                    if (exito) {
+                        autoLockTimer?.cancel()
+                        isUnlocked = false
+                        etPanelStatus.text = "ESTADO: CERRADO"
+                        etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
+                        etPanelSmartLock.text = "Desbloquear Puerta"
+                        etPuerta.text = "Desbloquear"
+                        Toast.makeText(this, "Puerta Bloqueada", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Error al comunicar con la cerradura: No se confirmó el bloqueo (HTTP 200)", Toast.LENGTH_LONG).show()
+                    }
+                }
             } else {
                 val builder = AlertDialog.Builder(this)
                 builder.setTitle("Desbloquear Puerta")
@@ -95,7 +100,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     // Consultar en Firebase Firestore si existe el número de tarjeta en "trabajadores"
-                    db.collection("trabajadores").document(cardNumber).get(Source.SERVER)
+                    db.collection("trabajadores").document(cardNumber).get()
                         .addOnSuccessListener { documento ->
                             if (documento.exists()) {
                                 val nombre = documento.getString("nombre") ?: "Trabajador"
@@ -103,68 +108,48 @@ class MainActivity : AppCompatActivity() {
                                 val cargo = documento.getString("cargo") ?: ""
                                 val fechaHoraActual = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
-                                isUnlocked = true
-                                etPanelStatus.text = "ESTADO: ABIERTO (10s)"
-                                etPanelStatus.setTextColor(resources.getColor(R.color.green, theme))
-                                etPanelSmartLock.text = "Bloquear Puerta"
-                                etPuerta.text = "Bloquear"
-                                Toast.makeText(this, "Puerta Desbloqueada - Bienvenid@ $nombre", Toast.LENGTH_SHORT).show()
+                                // Validación de respuesta HTTP 200 de Arduino antes de actualizar UI y guardar en Firestore
+                                enviarComandoArduino("mode/unlock") { exito ->
+                                    if (exito) {
+                                        isUnlocked = true
+                                        etPanelStatus.text = "ESTADO: ABIERTO (10s)"
+                                        etPanelStatus.setTextColor(resources.getColor(R.color.green, theme))
+                                        etPanelSmartLock.text = "Bloquear Puerta"
+                                        etPuerta.text = "Bloquear"
+                                        Toast.makeText(this, "Puerta Desbloqueada - Bienvenid@ $nombre", Toast.LENGTH_SHORT).show()
 
-                                // Enviar comando de desbloqueo a Arduino
-                                enviarComandoArduino("mode/unlock")
+                                        // Iniciar temporizador de 10 segundos para bloqueo automático
+                                        iniciarTemporizadorBloqueo(etPanelStatus, etPanelSmartLock, etPuerta)
 
-                                // Iniciar temporizador de 10 segundos para bloqueo automático
-                                iniciarTemporizadorBloqueo(etPanelStatus, etPanelSmartLock, etPuerta)
+                                        // Registrar ingreso en la colección "historial" de Firebase
+                                        val registroHistorial = hashMapOf(
+                                            "numeroTarjeta" to cardNumber,
+                                            "nombre" to nombre,
+                                            "apellido" to apellido,
+                                            "cargo" to cargo,
+                                            "fechaIngreso" to fechaHoraActual,
+                                            "timestamp" to Timestamp.now()
+                                        )
 
-                                // Registrar ingreso en la colección "historial" de Firebase
-                                val registroHistorial = hashMapOf(
-                                    "numeroTarjeta" to cardNumber,
-                                    "nombre" to nombre,
-                                    "apellido" to apellido,
-                                    "cargo" to cargo,
-                                    "fechaIngreso" to fechaHoraActual,
-                                    "timestamp" to Timestamp.now()
-                                )
-
-                                db.collection("historial").add(registroHistorial)
-                            } else {
-                                // Buscar alternativamente en la lista en memoria como fallback
-                                val registeredCard = trabajadorActivity.listaTrabajadores.find { it.numeroTarjeta == cardNumber }
-                                if (registeredCard != null) {
-                                    val fechaHoraActual = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
-
-                                    isUnlocked = true
-                                    etPanelStatus.text = "ESTADO: ABIERTO (10s)"
-                                    etPanelStatus.setTextColor(resources.getColor(R.color.green, theme))
-                                    etPanelSmartLock.text = "Bloquear Puerta"
-                                    etPuerta.text = "Bloquear"
-                                    Toast.makeText(this, "Puerta Desbloqueada - Bienvenid@ ${registeredCard.nombre}", Toast.LENGTH_SHORT).show()
-
-                                    // Enviar comando de desbloqueo a Arduino
-                                    enviarComandoArduino("mode/unlock")
-
-                                    // Iniciar temporizador de 10 segundos para bloqueo automático
-                                    iniciarTemporizadorBloqueo(etPanelStatus, etPanelSmartLock, etPuerta)
-
-                                    // Registrar ingreso en la colección "historial" de Firebase
-                                    val registroHistorial = hashMapOf(
-                                        "numeroTarjeta" to cardNumber,
-                                        "nombre" to registeredCard.nombre,
-                                        "apellido" to registeredCard.apellido,
-                                        "cargo" to registeredCard.cargo,
-                                        "fechaIngreso" to fechaHoraActual,
-                                        "timestamp" to Timestamp.now()
-                                    )
-
-                                    db.collection("historial").add(registroHistorial)
-                                } else {
-                                    Toast.makeText(this, "Tarjeta no registrada o inválida en Firebase", Toast.LENGTH_SHORT).show()
+                                        db.collection("historial").add(registroHistorial)
+                                            .addOnFailureListener { err ->
+                                                Toast.makeText(this, "Error de conexión con Firebase al guardar historial: ${err.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                    } else {
+                                        AlertDialog.Builder(this)
+                                            .setTitle("Error de Cerradura")
+                                            .setMessage("El microcontrolador no respondió con éxito (HTTP 200 OK). La puerta se mantiene bloqueada.")
+                                            .setPositiveButton("Aceptar", null)
+                                            .show()
+                                    }
                                 }
+                            } else {
+                                Toast.makeText(this, "Tarjeta no registrada o inválida en Firebase", Toast.LENGTH_SHORT).show()
                             }
                             dialog.dismiss()
                         }
                         .addOnFailureListener { error ->
-                            Toast.makeText(this, "Error al consultar Firebase: ${error.message}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Error de comunicación con Firestore: ${error.message}", Toast.LENGTH_SHORT).show()
                             dialog.dismiss()
                         }
                 }
@@ -225,32 +210,42 @@ class MainActivity : AppCompatActivity() {
 
             override fun onFinish() {
                 if (isUnlocked) {
-                    isUnlocked = false
-                    etPanelStatus.text = "ESTADO: CERRADO"
-                    etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
-                    etPanelSmartLock.text = "Desbloquear Puerta"
-                    etPuerta.text = "Desbloquear"
-                    Toast.makeText(this@MainActivity, "PUERTA BLOQUEADA", Toast.LENGTH_SHORT).show()
-
-                    // Enviar comando de bloqueo automático a Arduino
-                    enviarComandoArduino("mode/lock")
+                    enviarComandoArduino("mode/lock") { _ ->
+                        isUnlocked = false
+                        etPanelStatus.text = "ESTADO: CERRADO"
+                        etPanelStatus.setTextColor(resources.getColor(R.color.red, theme))
+                        etPanelSmartLock.text = "Desbloquear Puerta"
+                        etPuerta.text = "Desbloquear"
+                        Toast.makeText(this@MainActivity, "PUERTA BLOQUEADA", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }.start()
     }
 
-    private fun enviarComandoArduino(endpoint: String) {
-        CoroutineScope(Dispatchers.IO).launch {
+    // Petición HTTP al Arduino usando lifecycleScope con Timeouts (connectTimeout/readTimeout) y cabecera de seguridad X-API-Key
+    private fun enviarComandoArduino(endpoint: String, callback: (Boolean) -> Unit) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            var exito = false
             try {
                 val url = URL("http://$arduinoIp/$endpoint")
                 val connection = url.openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
+                connection.setRequestProperty("X-API-Key", apiKey)
                 connection.connectTimeout = 3000
                 connection.readTimeout = 3000
-                connection.responseCode
+
+                val code = connection.responseCode
+                if (code == 200) {
+                    exito = true
+                }
                 connection.disconnect()
-            } catch (e: Exception) {
-                e.printStackTrace()
+            } catch (_: Exception) {
+                exito = false
+            }
+
+            withContext(Dispatchers.Main) {
+                callback(exito)
             }
         }
     }

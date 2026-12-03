@@ -18,9 +18,6 @@ data class Trabajador(
 )
 
 class trabajadorActivity : AppCompatActivity() {
-    companion object {
-        val listaTrabajadores = mutableListOf<Trabajador>()
-    }
 
     private var esAdmin = false
     private var Eliminar = false
@@ -30,7 +27,7 @@ class trabajadorActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_trabajador)
 
-        // Inicializar el cliente Firebase Firestore
+        // Inicializar el cliente Firebase Firestore con persistencia offline nativa
         db = FirebaseFirestore.getInstance()
 
         esAdmin = intent.getBooleanExtra("ES_ADMIN", false)
@@ -57,25 +54,21 @@ class trabajadorActivity : AppCompatActivity() {
             val numeroTarjeta = etNumeroTarjeta.text.toString().trim()
 
             if (Eliminar) {
-                // DELETE: Elimina la tarjeta en Firebase Firestore
+                // DELETE: Elimina la tarjeta directamente en Firebase Firestore
                 if (numeroTarjeta.isNotEmpty()) {
                     db.collection("trabajadores").document(numeroTarjeta).delete()
                         .addOnSuccessListener {
-                            val trabajadorAEliminar = listaTrabajadores.find { it.numeroTarjeta == numeroTarjeta }
-                            if (trabajadorAEliminar != null) {
-                                listaTrabajadores.remove(trabajadorAEliminar)
-                            }
                             Toast.makeText(this, "Trabajador eliminado correctamente de Firebase", Toast.LENGTH_SHORT).show()
                             etNumeroTarjeta.text.clear()
                         }
                         .addOnFailureListener { error ->
-                            Toast.makeText(this, "Error al eliminar en Firebase: ${error.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "Error de conexión con Firebase al eliminar: ${error.message}", Toast.LENGTH_LONG).show()
                         }
                 } else {
                     Toast.makeText(this, "Ingrese el número de tarjeta", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                // CREATE / UPDATE: Guarda el mapa en la colección "trabajadores"
+                // CREATE / UPDATE: Guarda el registro en la colección "trabajadores"
                 val nombre = etNombre.text.toString().trim()
                 val apellido = etApellido.text.toString().trim()
                 val cargo = etCargo.text.toString().trim()
@@ -92,15 +85,11 @@ class trabajadorActivity : AppCompatActivity() {
 
                     db.collection("trabajadores").document(numeroTarjeta).set(persona)
                         .addOnSuccessListener {
-                            val nuevoTrabajador = Trabajador(
-                                numeroTarjeta, nombre, apellido, cargo
-                            )
-                            listaTrabajadores.add(nuevoTrabajador)
                             Toast.makeText(this, "Guardado correctamente en Firebase", Toast.LENGTH_SHORT).show()
                             limpiarCampos(etNumeroTarjeta, etNombre, etApellido, etCargo)
                         }
                         .addOnFailureListener { error ->
-                            Toast.makeText(this, "Error al guardar en Firebase: ${error.message}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "Error de conexión con Firebase al guardar: ${error.message}", Toast.LENGTH_LONG).show()
                         }
                 } else {
                     Toast.makeText(this, "Por favor, complete todos los campos", Toast.LENGTH_SHORT).show()
